@@ -239,6 +239,7 @@ function createPhone({id, name, model, ips, variant = 'self', online = true, and
         {id: '1', name: 'Front camera (1)', flash: false, rotation: 270, front: true},
       ],
       settings: {},
+      rtsp: {enabled: false, port: 8554, cameraId: '0', path: 'live', username: 'homedroid', password: '', clients: 0, error: null},
       quotaMb: 4096, armed: true, busy: false, recording: false, selected: null, torch: null, live: null,
       monitor: {id: null, recording: false}, error: null, frame: 0,
       mic: {running: false, recording: false, error: null, startedAt: 0},
@@ -942,9 +943,12 @@ function irParse(b, ranges) {
   return {frequency, pattern};
 }
 function cameraJson(p) {
-  const c = p.camera;
+  const c = p.camera, r = c.rtsp;
   return {armed: c.armed, busy: c.busy, recording: c.recording, selected: c.live ? null : c.selected, torch: c.torch, live: c.live,
     monitor: {id: c.monitor.id, recording: c.monitor.recording, width: c.monitor.id ? 640 : 0, height: c.monitor.id ? 480 : 0, fpsMin: c.monitor.id ? 5 : 0, fpsMax: c.monitor.id ? 30 : 0},
+    rtsp: {enabled: r.enabled, running: c.armed && r.enabled, port: r.port, cameraId: r.cameraId, path: r.path, username: r.username,
+      passwordSet: Boolean(r.password), clients: c.armed && r.enabled ? r.clients : 0,
+      url: `rtsp://${p.lanIp || '192.168.1.20'}:${r.port}/${r.path}`, error: r.error},
     error: c.error, microphone: {running: c.mic.running, recording: c.mic.recording, error: c.mic.error}};
 }
 function cameraState(p) {

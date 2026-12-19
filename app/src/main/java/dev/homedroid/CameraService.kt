@@ -109,6 +109,8 @@ class CameraService : Service() {
     private var lastMotionCheck = 0L
     private var actualFps: Range<Int>? = null
     private var actualSize: Size? = null
+    private lateinit var rtsp: RtspServer
+    private var rtspEncoder: RtspEncoder? = null
 
     override fun onBind(intent: Intent?) = null
 
@@ -140,6 +142,17 @@ class CameraService : Service() {
             instance = this
             speech = TextToSpeech(this) { speechReady = it == TextToSpeech.SUCCESS }
             monitorWanted = preferences.monitorId?.takeIf { it in manager.cameraIdList }
+            rtsp = RtspServer(
+                settingsProvider = { preferences.rtsp() },
+                hostProvider = { Device.dashboardIpv4(this) ?: "127.0.0.1" },
+                onDemandChanged = { needed -> handler.post { onRtspDemandChanged(needed) } },
+                onKeyFrameNeeded = { handler.post { motionRecorder?.requestKeyFrame(); rtspEncoder?.requestKeyFrame() } },
+                onStateChanged = { handler.post { if (!closing) notifyState(currentNotificationText()) } },
+            )
+            val savedRtsp = preferences.rtsp()
+            if (savedRtsp.enabled && savedRtsp.cameraId in manager.cameraIdList) {
+                rtsp.start(savedRtsp)
+            }
             handler.post { runCatching { resumeLive() }.onFailure { fail(it.message ?: "Monitoring could not start") } }
         } catch (e: Exception) {
             Jobs.line("Camera could not start: ${e.message}")
@@ -185,6 +198,41 @@ class CameraService : Service() {
                         check(!busy && !recording) { "Stop manual capture before changing settings" }
                         preferences.save(id, body)
                         if (selected == id) cleanup()
+                    }
+                    "rtsp" -> {
+                        val current = preferences.rtsp()
+                        val enabled = if (body.has("enabled")) body.getBoolean("enabled") else current.enabled
+                        val port = if (body.has("port")) body.getInt("port") else current.port
+                        val camId = body.optString("cameraId", current.cameraId).ifBlank { manager.cameraIdList.firstOrNull() ?: "0" }
+                        val path = body.optString("path", current.path)
+                        val username = body.optString("username", current.username)
+                        val password = body.optString("password", "")
+                        val regenerate = body.optBoolean("regeneratePassword", false)
+                        val cfg = Config(this)
+                        val reserved = setOf(cfg.dashboardPort, cfg.sshPort, cfg.webPort)
+                        val validated = RtspCore.validateSettings(
+                            enabled = enabled,
+                            port = port,
+                            cameraId = camId,
+                            path = path,
+                            username = username,
+                            password = if (regenerate) RtspCore.generatePassword() else password,
+                            existingPassword = if (regenerate) "" else current.password,
+                            validCameraIds = manager.cameraIdList.toList(),
+                            reservedPorts = reserved,
+                        )
+                        if (validated.enabled && monitorWanted != null && monitorWanted != validated.cameraId) {
+                            throw IllegalStateException("Stop monitoring camera $monitorWanted before enabling RTSP on camera ${validated.cameraId}")
+                        }
+                        preferences.saveRtsp(validated)
+                        if (validated.enabled) rtsp.start(validated) else rtsp.stop()
+                        if (liveActive && !closing && liveWanted == null && monitorWanted == null && !rtsp.hasDemand) cleanup()
+                        val resp = status()
+                        if (password.isNotEmpty() || regenerate || (validated.enabled && current.password.isEmpty())) {
+                            resp.put("rtspPassword", validated.password)
+                        }
+                        result.complete(Response.json(resp))
+                        return@post
                     }
                     "storage" -> {
                         val quota = body.getInt("quotaMb")
@@ -274,6 +322,60 @@ class CameraService : Service() {
 
     fun audio(after: Long) = microphone.audio(after)
 
+    fun rtspPassword(): String? = preferences.rtsp().password.takeIf { it.isNotEmpty() }
+
+    private fun currentNotificationText(): String = when {
+        recording -> "Recording video"
+        monitorWanted != null -> "Continuous monitoring active"
+        rtsp.activeClients > 0 -> "RTSP stream active (${rtsp.activeClients})"
+        microphone.running -> "IPCam microphone active"
+        rtsp.isRunning -> "RTSP ready on port ${rtsp.boundPort}"
+        else -> "Camera ready for remote controls"
+    }
+
+    private fun rtspWantedId(): String? {
+        val s = preferences.rtsp()
+        return if (s.enabled && rtsp.hasDemand && s.cameraId in manager.cameraIdList) s.cameraId else null
+    }
+
+    private fun onRtspDemandChanged(needed: Boolean) {
+        if (closing) return
+        if (needed) {
+            val id = rtspWantedId() ?: return
+            if (busy || recording) return
+            if (monitorWanted != null && monitorWanted != id) return
+            if (liveActive && selected == id && (motionRecorder != null || rtspEncoder != null)) {
+                motionRecorder?.requestKeyFrame()
+                rtspEncoder?.requestKeyFrame()
+                return
+            }
+            if (!liveActive) {
+                runCatching { resumeLive() }.onFailure { fail(it.message ?: "RTSP stream could not start") }
+            } else {
+                runCatching { startLive(id) }.onFailure { fail(it.message ?: "RTSP stream could not start") }
+            }
+        } else {
+            if (liveActive && liveWanted == null && monitorWanted == null) cleanup()
+        }
+    }
+
+    private fun rtspStatus(): JSONObject {
+        val s = preferences.rtsp()
+        val host = Device.dashboardIpv4(this) ?: "127.0.0.1"
+        val port = if (rtsp.boundPort > 0) rtsp.boundPort else s.port
+        return JSONObject()
+            .put("enabled", s.enabled)
+            .put("running", rtsp.isRunning)
+            .put("port", s.port)
+            .put("cameraId", s.cameraId)
+            .put("path", s.path)
+            .put("username", s.username)
+            .put("passwordSet", s.password.isNotEmpty())
+            .put("clients", rtsp.activeClients)
+            .put("url", RtspCore.streamUrl(host, port, s.path))
+            .put("error", rtsp.lastError ?: JSONObject.NULL)
+    }
+
     private fun status() = JSONObject().put("armed", true).put("busy", busy).put("recording", recording)
         .put("selected", selected.takeUnless { liveActive } ?: JSONObject.NULL)
         .put("torch", torchId ?: liveWanted.takeIf { liveTorch } ?: JSONObject.NULL)
@@ -282,6 +384,7 @@ class CameraService : Service() {
             .put("recording", motionRecorder?.recording == true)
             .put("width", actualSize?.width ?: 0).put("height", actualSize?.height ?: 0)
             .put("fpsMin", actualFps?.lower ?: 0).put("fpsMax", actualFps?.upper ?: 0))
+        .put("rtsp", rtspStatus())
         .put("error", motionRecorder?.storageError ?: error ?: JSONObject.NULL).put("microphone", microphone.status())
 
     @Suppress("MissingPermission", "DEPRECATION")
@@ -490,6 +593,7 @@ class CameraService : Service() {
     private fun fail(message: String) {
         // A live view that fails would only fail again; give up on it.
         if (liveActive) liveWanted = null
+        if (::rtsp.isInitialized && rtsp.hasDemand) rtsp.disconnectClients(message)
         monitorWanted = null // Keep saved preference, but do not loop on failing hardware.
         error = message
         cleanup()
@@ -500,6 +604,7 @@ class CameraService : Service() {
         synchronized(frameLock) { frame = null; frameSeq++; frameLock.notifyAll() }
         runCatching { session?.close() }; session = null
         runCatching { motionRecorder?.close() }.onFailure { error = it.message }; motionRecorder = null
+        runCatching { rtspEncoder?.close() }.onFailure { error = it.message }; rtspEncoder = null
         runCatching { device?.close() }; device = null
         runCatching { recorder?.reset() }
         runCatching { recorder?.release() }; recorder = null
@@ -512,15 +617,15 @@ class CameraService : Service() {
         recording = false
         busy = false
         liveActive = false
-        if (!closing) notifyState(if (microphone.running) "IPCam microphone active" else "Camera ready for remote controls")
+        if (!closing) notifyState(currentNotificationText())
         // A photo or video interrupted the live view: bring it back once the camera is free.
-        if (!closing && (liveWanted != null || monitorWanted != null)) handler.post {
+        if (!closing && (liveWanted != null || monitorWanted != null || rtspWantedId() != null)) handler.post {
             runCatching { resumeLive() }.onFailure { fail(it.message ?: "Camera could not resume") }
         }
     }
 
     private fun resumeLive() {
-        val id = monitorWanted ?: liveWanted ?: return
+        val id = monitorWanted ?: liveWanted ?: rtspWantedId() ?: return
         if (!liveActive && !busy && !recording && !closing) startLive(id)
     }
 
@@ -528,7 +633,7 @@ class CameraService : Service() {
         val wasLive = liveActive
         liveWanted = null
         liveTorch = false
-        if (wasLive && monitorWanted == null) cleanup()
+        if (wasLive && monitorWanted == null && rtspWantedId() == null) cleanup()
         synchronized(frameLock) { frameLock.notifyAll() }
     }
 
@@ -590,10 +695,15 @@ class CameraService : Service() {
             val videoSizes = map.getOutputSizes(MediaRecorder::class.java).orEmpty()
             val videoSize = chooseSize(videoSizes, options.resolution)
             motionRecorder = MotionRecorder(directory(this), store, handler, options, videoSize.width, videoSize.height,
-                ((characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0) + options.rotation) % 360) { fail(it) }
+                ((characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0) + options.rotation) % 360,
+                rtsp = rtsp.takeIf { preferences.rtsp().enabled && preferences.rtsp().cameraId == id }) { fail(it) }
+        } else if (rtspWantedId() == id) {
+            val videoSizes = map.getOutputSizes(MediaRecorder::class.java).orEmpty()
+            val videoSize = chooseSize(videoSizes, options.resolution)
+            rtspEncoder = RtspEncoder(handler, rtsp, videoSize.width, videoSize.height, options.fps) { fail(it) }
         }
-        val surfaces = listOfNotNull(reader.surface, motionRecorder?.surface)
-        notifyState(if (monitorWanted == id) "Continuous monitoring on camera $id" else "Live view on camera $id")
+        val surfaces = listOfNotNull(reader.surface, motionRecorder?.surface, rtspEncoder?.surface)
+        notifyState(currentNotificationText())
         manager.openCamera(id, object : CameraDevice.StateCallback() {
             override fun onOpened(camera: CameraDevice) {
                 if (generation != token || closing) { camera.close(); return }
@@ -607,6 +717,7 @@ class CameraService : Service() {
                                 s.setRepeatingRequest(camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                                     addTarget(reader.surface)
                                     motionRecorder?.surface?.let { addTarget(it) }
+                                    rtspEncoder?.surface?.let { addTarget(it) }
                                     set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                                     set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fps)
                                     set(CaptureRequest.FLASH_MODE, if (liveTorch) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF)
@@ -693,6 +804,7 @@ class CameraService : Service() {
         speech?.shutdown()
         if (instance === this) instance = null
         handler.post {
+            if (::rtsp.isInitialized) rtsp.stop()
             microphone.stop()
             finishRecording()
             cleanup()

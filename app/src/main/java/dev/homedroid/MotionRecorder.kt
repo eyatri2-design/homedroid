@@ -15,6 +15,7 @@ import java.util.UUID
 class MotionRecorder(
     private val dir: File, private val store: CaptureStore, private val handler: Handler,
     private val options: CameraOptions, width: Int, height: Int, private val rotation: Int,
+    private val rtsp: RtspServer? = null,
     private val onError: (String) -> Unit,
 ) {
     private val codec = MediaCodec.createEncoderByType("video/avc")
@@ -60,17 +61,46 @@ class MotionRecorder(
             codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
         }
     }
+    fun requestKeyFrame() {
+        if (closed) return
+        runCatching {
+            codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
+        }
+    }
     private fun drainFrames() {
         val info = MediaCodec.BufferInfo()
         repeat(32) {
             val index = codec.dequeueOutputBuffer(info, 0)
-            if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) { format = codec.outputFormat; return@repeat }
+            if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                val outputFormat = codec.outputFormat
+                format = outputFormat
+                rtsp?.let { server ->
+                    val sps = outputFormat.getByteBuffer("csd-0")?.let { b ->
+                        b.duplicate().let { d -> ByteArray(d.remaining()).also(d::get) }
+                    }
+                    val pps = outputFormat.getByteBuffer("csd-1")?.let { b ->
+                        b.duplicate().let { d -> ByteArray(d.remaining()).also(d::get) }
+                    }
+                    server.onCodecConfig(sps, pps)
+                }
+                return@repeat
+            }
             if (index < 0) return
             try {
                 val now = SystemClock.elapsedRealtime()
                 val wanted = lastMotion != 0L && now - lastMotion < options.quietSeconds * 1000L
                 if (recording && (!wanted || now - started >= options.clipSeconds * 1000L)) finish()
-                if (info.size == 0 || info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) return@repeat
+                if (info.size == 0) return@repeat
+                val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                if (rtsp != null && (isConfig || rtsp.activeClients > 0)) {
+                    val rtspBuf = codec.getOutputBuffer(index)!!
+                    rtspBuf.position(info.offset); rtspBuf.limit(info.offset + info.size)
+                    val copy = ByteArray(info.size)
+                    rtspBuf.get(copy)
+                    if (isConfig) rtsp.onCodecConfigBuffer(copy)
+                    else rtsp.onEncodedFrame(copy, info.presentationTimeUs, (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0)
+                }
+                if (isConfig) return@repeat
                 if (!recording && wanted && info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0 && format != null) {
                     if (!store.reserve(1024 * 1024)) {
                         storageError = "Motion saving paused: active captures occupy the storage limit, or the phone is low on space"

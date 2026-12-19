@@ -1228,6 +1228,21 @@ class Dashboard(private val ctx: Context) {
             } ?: JSONObject().put("armed", false)
             state.put("cameras", jsonArray(CameraService.cameras(ctx)))
             val preferences = CameraPreferences(ctx)
+            if (!state.has("rtsp")) {
+                val rSettings = preferences.rtsp()
+                val host = Device.dashboardIpv4(ctx) ?: "127.0.0.1"
+                state.put("rtsp", JSONObject()
+                    .put("enabled", rSettings.enabled)
+                    .put("running", false)
+                    .put("port", rSettings.port)
+                    .put("cameraId", rSettings.cameraId)
+                    .put("path", rSettings.path)
+                    .put("username", rSettings.username)
+                    .put("passwordSet", rSettings.password.isNotEmpty())
+                    .put("clients", 0)
+                    .put("url", RtspCore.streamUrl(host, rSettings.port, rSettings.path))
+                    .put("error", JSONObject.NULL))
+            }
             state.put("storage", JSONObject().put("quotaMb", preferences.quotaMb)
                 .put("usedBytes", CaptureStore(dir) { preferences.quotaMb * 1024L * 1024 }.used()))
             state.put("files", jsonArray(dir.listFiles().orEmpty()
@@ -1236,6 +1251,12 @@ class Dashboard(private val ctx: Context) {
                     JSONObject().put("name", it.name).put("bytes", it.length())
                 }))
             return Response.json(state)
+        }
+        if (r.method == "GET" && seg == listOf("rtsp", "password")) {
+            val password = service?.rtspPassword() ?: CameraPreferences(ctx).rtsp().password.takeIf { it.isNotEmpty() }
+                ?: return Response.error(404, "No RTSP password is set yet")
+            return Response(200, JSONObject().put("password", password).toString().toByteArray(Charsets.UTF_8),
+                "application/json", mapOf("Cache-Control" to "no-store"))
         }
         if (r.method == "GET" && seg == listOf("audio")) {
             return service?.let { Response.json(it.audio(r.query["after"]?.toLongOrNull() ?: 0)) }
@@ -1274,7 +1295,50 @@ class Dashboard(private val ctx: Context) {
                 Response.json(JSONObject().put("saved", true))
             } catch (e: Exception) { Response.error(400, e.message ?: "Invalid storage settings") }
         }
-        if (r.method == "POST" && seg.joinToString("/") in setOf("photo", "record", "stop", "torch", "live/start", "live/stop", "microphone/start", "microphone/stop", "announce", "settings", "storage", "monitor/start", "monitor/stop")) {
+        if (r.method == "POST" && seg == listOf("rtsp") && service == null) {
+            return try {
+                val body = r.json()
+                val preferences = CameraPreferences(ctx)
+                val current = preferences.rtsp()
+                val camList = ctx.getSystemService(android.hardware.camera2.CameraManager::class.java).cameraIdList.toList()
+                val enabled = if (body.has("enabled")) body.getBoolean("enabled") else current.enabled
+                val port = if (body.has("port")) body.getInt("port") else current.port
+                val camId = body.optString("cameraId", current.cameraId).ifBlank { camList.firstOrNull() ?: "0" }
+                val path = body.optString("path", current.path)
+                val username = body.optString("username", current.username)
+                val password = body.optString("password", "")
+                val regenerate = body.optBoolean("regeneratePassword", false)
+                val validated = RtspCore.validateSettings(
+                    enabled = enabled,
+                    port = port,
+                    cameraId = camId,
+                    path = path,
+                    username = username,
+                    password = if (regenerate) RtspCore.generatePassword() else password,
+                    existingPassword = if (regenerate) "" else current.password,
+                    validCameraIds = camList,
+                    reservedPorts = setOf(cfg.dashboardPort, cfg.sshPort, cfg.webPort),
+                )
+                preferences.saveRtsp(validated)
+                val host = Device.dashboardIpv4(ctx) ?: "127.0.0.1"
+                val out = JSONObject().put("saved", true).put("rtsp", JSONObject()
+                    .put("enabled", validated.enabled)
+                    .put("running", false)
+                    .put("port", validated.port)
+                    .put("cameraId", validated.cameraId)
+                    .put("path", validated.path)
+                    .put("username", validated.username)
+                    .put("passwordSet", validated.password.isNotEmpty())
+                    .put("clients", 0)
+                    .put("url", RtspCore.streamUrl(host, validated.port, validated.path))
+                    .put("error", JSONObject.NULL))
+                if (password.isNotEmpty() || regenerate || (validated.enabled && current.password.isEmpty())) {
+                    out.put("rtspPassword", validated.password)
+                }
+                Response.json(out)
+            } catch (e: Exception) { Response.error(400, e.message ?: "Invalid RTSP settings") }
+        }
+        if (r.method == "POST" && seg.joinToString("/") in setOf("photo", "record", "stop", "torch", "live/start", "live/stop", "microphone/start", "microphone/stop", "announce", "settings", "storage", "monitor/start", "monitor/stop", "rtsp")) {
             return service?.request(seg.joinToString("/"), r.json())
                 ?: Response.error(409, "Enable IPCam camera and microphone access in the phone app first")
         }

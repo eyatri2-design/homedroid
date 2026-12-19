@@ -6,6 +6,7 @@ import org.json.JSONObject
 /** Camera IDs are stable on a device. Capture settings are independent of browser sessions. */
 class CameraPreferences(ctx: Context) {
     private val prefs = ctx.getSharedPreferences("ipcam", Context.MODE_PRIVATE)
+    private val secrets = SecretStore(prefs)
     var monitorId: String?
         get() = prefs.getString("monitor", null)
         set(value) { prefs.edit().putString("monitor", value).apply() }
@@ -18,6 +19,26 @@ class CameraPreferences(ctx: Context) {
         val options = CameraOptions.parse(body)
         prefs.edit().putString("camera:$id", options.json().toString()).apply()
         return options
+    }
+
+    fun rtsp(): RtspCore.Settings = RtspCore.Settings(
+        enabled = prefs.getBoolean("rtsp_enabled", false),
+        port = prefs.getInt("rtsp_port", RtspCore.DEFAULT_PORT),
+        cameraId = prefs.getString("rtsp_camera", "0") ?: "0",
+        path = prefs.getString("rtsp_path", RtspCore.DEFAULT_PATH) ?: RtspCore.DEFAULT_PATH,
+        username = prefs.getString("rtsp_user", RtspCore.DEFAULT_USERNAME) ?: RtspCore.DEFAULT_USERNAME,
+        password = secrets.get("rtsp_password").orEmpty(),
+    )
+
+    fun saveRtsp(settings: RtspCore.Settings) {
+        prefs.edit()
+            .putBoolean("rtsp_enabled", settings.enabled)
+            .putInt("rtsp_port", settings.port)
+            .putString("rtsp_camera", settings.cameraId)
+            .putString("rtsp_path", settings.path)
+            .putString("rtsp_user", settings.username)
+            .apply()
+        if (settings.password.isNotEmpty()) secrets.put("rtsp_password", settings.password)
     }
 }
 

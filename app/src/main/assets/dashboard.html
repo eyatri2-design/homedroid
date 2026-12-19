@@ -1580,6 +1580,26 @@ html[data-skin^="el-capitane"] * { scrollbar-width: thin; scrollbar-color: color
       <h2>Camera settings</h2>
       <p class="hint">Settings are saved on the phone separately for each camera. One camera can monitor continuously at a time, even with this page closed. Stop monitoring before taking a manual photo or video. Supported hardware sizes and frame rates may differ from your preset.</p>
       <div class="grid" id="cameraSettings"></div>
+      <h2>RTSP stream</h2>
+      <form id="rtspForm" class="card pad ipcam-stack">
+        <div id="rtspStatus" role="status"></div>
+        <label class="check"><input id="rtspEnabled" type="checkbox" style="width:auto"><span>Enable RTSP server (H.264 video over TCP)</span></label>
+        <div class="ipcam-grid">
+          <label class="field">Camera<select id="rtspCamera"></select></label>
+          <label class="field">Port<input id="rtspPort" type="number" min="1024" max="65535" step="1" value="8554" required></label>
+          <label class="field">Stream path<input id="rtspPath" type="text" maxlength="32" value="live" pattern="[A-Za-z0-9_-]{1,32}" required></label>
+          <label class="field">Username<input id="rtspUsername" type="text" maxlength="64" value="homedroid" autocomplete="username" required></label>
+        </div>
+        <label class="field">Password (leave blank to keep current)<input id="rtspPassword" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="Auto-generated if empty when enabling"></label>
+        <div class="row ipcam-actions">
+          <button class="btn primary" id="rtspSave" type="submit">Save RTSP settings</button>
+          <button class="btn" id="rtspReveal" type="button">Show password</button>
+          <button class="btn" id="rtspRegenerate" type="button">Regenerate password</button>
+        </div>
+        <div class="ipcam-stack" id="rtspUrlBox"></div>
+        <div class="hint" id="rtspMessage" role="status"></div>
+        <p class="hint">Streams H.264 video only over TCP interleaved RTP for VLC, Home Assistant, Frigate or OBS. The camera encoder starts on demand when a client connects and stops when idle. Digest or Basic authentication is always required.</p>
+      </form>
       <h2>Capture storage</h2>
       <form id="cameraStorage" class="card pad ipcam-stack">
         <div id="cameraStorageStatus" role="status"></div>
@@ -2141,6 +2161,13 @@ const DASH_ROWS = [
   ['Live camera view', 'Visualização da câmera ao vivo', 'عرض الكاميرا المباشر', 'Прямой просмотр камеры'],
   ['Camera settings', 'Configurações da câmera', 'إعدادات الكاميرا', 'Настройки камеры'],
   ['Settings are saved on the phone separately for each camera. One camera can monitor continuously at a time, even with this page closed. Stop monitoring before taking a manual photo or video. Supported hardware sizes and frame rates may differ from your preset.', 'As configurações são salvas no celular separadamente para cada câmera. Uma câmera pode monitorar continuamente por vez, mesmo com esta página fechada. Pare o monitoramento antes de tirar uma foto ou gravar um vídeo manualmente. Os tamanhos e taxas de quadros compatíveis com o hardware podem diferir da sua predefinição.', 'تُحفظ الإعدادات على الهاتف بشكل منفصل لكل كاميرا. يمكن لكاميرا واحدة المراقبة باستمرار في كل مرة، حتى مع إغلاق هذه الصفحة. أوقف المراقبة قبل التقاط صورة أو تسجيل فيديو يدويًا. قد تختلف أحجام الأجهزة ومعدلات الإطارات المدعومة عن الإعداد المسبق.', 'Настройки сохраняются на телефоне отдельно для каждой камеры. Непрерывно наблюдать может только одна камера, даже при закрытой странице. Остановите наблюдение, прежде чем делать фото или видео вручную. Поддерживаемые оборудованием размеры и частота кадров могут отличаться от вашего пресета.'],
+  ['RTSP stream', 'Stream RTSP', 'بث RTSP', 'Поток RTSP'],
+  ['Enable RTSP server (H.264 video over TCP)', 'Ativar servidor RTSP (vídeo H.264 via TCP)', 'تفعيل خادم RTSP (فيديو H.264 عبر TCP)', 'Включить сервер RTSP (видео H.264 по TCP)'],
+  ['Stream path', 'Caminho do stream', 'مسار البث', 'Путь потока'],
+  ['Password (leave blank to keep current)', 'Senha (deixe em branco para manter a atual)', 'كلمة المرور (اتركها فارغة للإبقاء على الحالية)', 'Пароль (оставьте пустым, чтобы сохранить текущий)'],
+  ['Save RTSP settings', 'Salvar configurações RTSP', 'حفظ إعدادات RTSP', 'Сохранить настройки RTSP'],
+  ['Regenerate password', 'Gerar nova senha', 'إعادة إنشاء كلمة المرور', 'Создать новый пароль'],
+  ['Streams H.264 video only over TCP interleaved RTP for VLC, Home Assistant, Frigate or OBS. The camera encoder starts on demand when a client connects and stops when idle. Digest or Basic authentication is always required.', 'Transmite apenas vídeo H.264 via RTP intercalado em TCP para VLC, Home Assistant, Frigate ou OBS. O codificador da câmera inicia sob demanda quando um cliente se conecta e para quando ocioso. A autenticação Digest ou Basic é sempre exigida.', 'يبث فيديو H.264 فقط عبر RTP متداخل على TCP لـ VLC أو Home Assistant أو Frigate أو OBS. يبدأ مُرمِّز الكاميرا عند الطلب عندما يتصل عميل ويتوقف عند الخمول. المصادقة عبر Digest أو Basic مطلوبة دائمًا.', 'Передаёт только видео H.264 по TCP interleaved RTP для VLC, Home Assistant, Frigate или OBS. Кодировщик камеры запускается по запросу при подключении клиента и останавливается при простое. Всегда требуется аутентификация Digest или Basic.'],
   ['Capture storage', 'Armazenamento das capturas', 'تخزين اللقطات', 'Хранилище снимков'],
   ['Total space for all captures (MB)', 'Espaço total para todas as capturas (MB)', 'المساحة الإجمالية لكل اللقطات (ميغابايت)', 'Общий объём для всех снимков (МБ)'],
   ['Save storage limit', 'Salvar limite de armazenamento', 'حفظ حد التخزين', 'Сохранить лимит хранилища'],
@@ -11893,7 +11920,92 @@ $('#apkPick').onchange = e => {
 };
 
 let cameraState = {}, audioContext = null, audioTimer = null, audioSequence = 0, audioTime = 0;
-let listening = false, audioGeneration = 0;
+let listening = false, audioGeneration = 0, rtspLoaded = false, rtspRevealedPassword = '';
+const rtspDirty = new Set();
+$('#rtspForm').oninput = e => { if (e.target?.id) rtspDirty.add(e.target.id); };
+function renderCameraRtsp(state) {
+  const r = state.rtsp;
+  if (!r) return;
+  const select = $('#rtspCamera');
+  const ids = JSON.stringify((state.cameras || []).map(c => c.id));
+  if (select.dataset?.cameras !== ids) {
+    const prev = select.value || r.cameraId || '0';
+    select.innerHTML = (state.cameras || []).map(c => `<option value="${esc(c.id)}" ${String(c.id) === String(prev) ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+    if (select.dataset) select.dataset.cameras = ids;
+  }
+  if (!rtspLoaded) {
+    if (!rtspDirty.has('rtspEnabled')) $('#rtspEnabled').checked = !!r.enabled;
+    if (!rtspDirty.has('rtspCamera') && r.cameraId != null) $('#rtspCamera').value = r.cameraId;
+    if (!rtspDirty.has('rtspPort')) $('#rtspPort').value = r.port || 8554;
+    if (!rtspDirty.has('rtspPath')) $('#rtspPath').value = r.path || 'live';
+    if (!rtspDirty.has('rtspUsername')) $('#rtspUsername').value = r.username || 'homedroid';
+    rtspLoaded = true;
+  }
+  $('#rtspStatus').textContent = r.error ? r.error
+    : !r.enabled ? 'RTSP server disabled'
+    : !state.armed ? 'RTSP enabled · open Homedroid on the phone and enable IPCam access to start listening.'
+    : r.running ? `RTSP listening on port ${r.port} · ${r.clients || 0} active viewer${(r.clients || 0) === 1 ? '' : 's'}`
+    : 'RTSP starting…';
+  $('#rtspReveal').disabled = !r.passwordSet;
+  $('#rtspRegenerate').disabled = false;
+  const urlMarkup = r.url
+    ? `<div class="hint">Stream URL: <code translate="no">${esc(r.url)}</code>${rtspRevealedPassword ? ` · Password: <code translate="no">${esc(rtspRevealedPassword)}</code>` : ''}</div>`
+    : '';
+  setHTML($('#rtspUrlBox'), urlMarkup);
+}
+$('#rtspForm').onsubmit = async e => {
+  e.preventDefault();
+  const btn = $('#rtspSave');
+  const password = $('#rtspPassword').value;
+  if (password && (password.length < 8 || password.length > 128)) {
+    $('#rtspMessage').textContent = 'RTSP password must be 8–128 characters'; return;
+  }
+  btn.disabled = true;
+  try {
+    const res = await api('camera/rtsp', {method: 'POST', body: {
+      enabled: $('#rtspEnabled').checked,
+      cameraId: $('#rtspCamera').value,
+      port: Number($('#rtspPort').value),
+      path: $('#rtspPath').value.trim() || 'live',
+      username: $('#rtspUsername').value.trim(),
+      password,
+    }});
+    $('#rtspPassword').value = '';
+    if (res?.rtspPassword) rtspRevealedPassword = res.rtspPassword;
+    else if (password) rtspRevealedPassword = '';
+    rtspDirty.clear(); rtspLoaded = false;
+    $('#rtspMessage').textContent = 'RTSP settings saved.';
+    await renderCamera();
+  } catch (err) { $('#rtspMessage').textContent = err.message; }
+  finally { btn.disabled = false; }
+};
+$('#rtspReveal').onclick = async () => {
+  if (rtspRevealedPassword) {
+    rtspRevealedPassword = '';
+    $('#rtspReveal').textContent = 'Show password';
+    renderCameraRtsp(cameraState);
+    return;
+  }
+  try {
+    const data = await api('camera/rtsp/password');
+    rtspRevealedPassword = data.password || '';
+    $('#rtspReveal').textContent = rtspRevealedPassword ? 'Hide password' : 'Show password';
+    renderCameraRtsp(cameraState);
+  } catch (err) { $('#rtspMessage').textContent = err.message; }
+};
+$('#rtspRegenerate').onclick = async () => {
+  $('#rtspRegenerate').disabled = true;
+  try {
+    const res = await api('camera/rtsp', {method: 'POST', body: {regeneratePassword: true}});
+    rtspRevealedPassword = res?.rtspPassword || '';
+    $('#rtspReveal').textContent = rtspRevealedPassword ? 'Hide password' : 'Show password';
+    $('#rtspPassword').value = '';
+    rtspDirty.clear(); rtspLoaded = false;
+    $('#rtspMessage').textContent = 'New RTSP password generated. Reconnect existing players.';
+    await renderCamera();
+  } catch (err) { $('#rtspMessage').textContent = err.message; }
+  finally { $('#rtspRegenerate').disabled = false; }
+};
 function cameraSettingsMarkup(c) {
   const s = {resolution: 480, fps: 5, rotation: 0, mode: 'motion', sensitivity: 10, quietSeconds: 10, clipSeconds: 60, ...c.settings};
   const select = (name, label, choices) => `<label class="field">${label}<select name="${name}">${choices.map(([v, text]) => `<option value="${v}" ${String(s[name]) === String(v) ? 'selected' : ''}>${text}</option>`).join('')}</select></label>`;
@@ -11971,6 +12083,7 @@ async function renderCamera() {
     noteNewCapture(state.files);
     renderLive(state);
     renderCameraSettings(state);
+    renderCameraRtsp(state);
     if (!mic.running && listening) stopListening();
   } catch (e) { $('#cameraStatus').textContent = e.message; }
 }

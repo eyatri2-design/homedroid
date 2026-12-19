@@ -304,6 +304,10 @@ function createMockServer({log = console.warn, jobStepMs = 350, delayMs = 800, s
     if (!p.cameraEnabled) fail(409, 'Enable the IPCam module first');
     const c = p.camera, action = s.join('/');
     if (method === 'GET' && !action) return send(res, F.cameraState(p));
+    if (method === 'GET' && action === 'rtsp/password') {
+      if (!c.rtsp.password) fail(404, 'No RTSP password is set yet');
+      return send(res, {password: c.rtsp.password}, 200, {'Cache-Control': 'no-store'});
+    }
     if (method === 'GET' && s[0] === 'files') { const f = need(c.files.find(x => x.name === s[1]), 'No such capture'); return download(req, res, url, f.name, fileData(f), fileType(f.name)); }
     if (method === 'GET' && action === 'audio') {
       const sequence = Math.floor((Date.now() - c.mic.startedAt) / 100), after = +(url.searchParams.get('after') || sequence);
@@ -315,9 +319,9 @@ function createMockServer({log = console.warn, jobStepMs = 350, delayMs = 800, s
       return send(res, F.frame(++c.frame, p.variant === 'self' ? 0 : 40), 200, {'Content-Type': 'image/png', 'X-Frame': String(c.frame)});
     }
     if (method !== 'POST') return false;
-    if (!['photo', 'record', 'stop', 'torch', 'live/start', 'live/stop', 'microphone/start', 'microphone/stop', 'announce', 'settings', 'storage', 'monitor/start', 'monitor/stop'].includes(action)) return false;
+    if (!['photo', 'record', 'stop', 'torch', 'live/start', 'live/stop', 'microphone/start', 'microphone/stop', 'announce', 'settings', 'storage', 'monitor/start', 'monitor/stop', 'rtsp'].includes(action)) return false;
     if (['photo', 'record', 'torch', 'live/start', 'monitor/start', 'settings'].includes(action)) need(c.cameras.find(x => x.id === b.id), 'Unknown camera');
-    if (!c.armed && !['settings', 'storage'].includes(action)) fail(409, 'Enable IPCam access in the phone app');
+    if (!c.armed && !['settings', 'storage', 'rtsp'].includes(action)) fail(409, 'Enable IPCam access in the phone app');
     switch (action) {
       case 'photo': if (c.busy || c.recording || c.monitor.id) fail(409, 'Camera is busy'); c.busy = true; later(() => { c.busy = false; addCapture(p, 'jpg'); }); break;
       case 'record': if (c.busy || c.recording || c.monitor.id) fail(409, 'Camera is busy'); c.recording = true; c.selected = b.id; break;
@@ -332,6 +336,28 @@ function createMockServer({log = console.warn, jobStepMs = 350, delayMs = 800, s
       case 'announce': if (!b.text?.trim() || b.text.length > 500) fail(400, 'Enter a message of up to 500 characters'); break;
       case 'settings': { const {id, ...settings} = b; Object.assign(c.settings[id], settings); return send(res, {saved: true}); }
       case 'storage': if (!Number.isInteger(b.quotaMb) || b.quotaMb < 128 || b.quotaMb > 102400) fail(400, 'Storage must be between 128 and 102400 MB'); c.quotaMb = b.quotaMb; return send(res, {saved: true});
+      case 'rtsp': {
+        const r = c.rtsp;
+        const enabled = b.enabled !== undefined ? !!b.enabled : r.enabled;
+        const port = b.port !== undefined ? b.port : r.port;
+        const cameraId = b.cameraId !== undefined ? String(b.cameraId) : r.cameraId;
+        const cleanPath = (b.path !== undefined ? String(b.path) : r.path).trim().replace(/^\/+|\/+$/g, '') || 'live';
+        const username = (b.username !== undefined ? String(b.username) : r.username).trim();
+        if (!Number.isInteger(port) || port < 1024 || port > 65535) fail(400, 'RTSP port must be between 1024 and 65535');
+        if ([8800, p.sshPort, 8080].includes(port)) fail(400, `RTSP port ${port} is already used by another Homedroid service`);
+        need(c.cameras.find(x => x.id === cameraId), 'Unknown camera');
+        if (!/^[A-Za-z0-9_-]{1,32}$/.test(cleanPath)) fail(400, 'RTSP path may only contain letters, numbers, dashes and underscores (1–32 characters)');
+        if (!/^[^:\r\n\t]{1,64}$/.test(username)) fail(400, 'RTSP username must be 1–64 characters and cannot contain colons');
+        const regenerate = !!b.regeneratePassword;
+        let nextPw = r.password, reveal = null;
+        if (regenerate) { nextPw = crypto.randomBytes(12).toString('base64url').slice(0, 16); reveal = nextPw; }
+        else if (b.password) { if (b.password.length < 8 || b.password.length > 128) fail(400, 'RTSP password must be 8–128 characters'); nextPw = b.password; reveal = nextPw; }
+        else if (enabled && !nextPw) { nextPw = crypto.randomBytes(12).toString('base64url').slice(0, 16); reveal = nextPw; }
+        Object.assign(r, {enabled, port, cameraId, path: cleanPath, username, password: nextPw});
+        const out = c.armed ? F.cameraJson(p) : {saved: true, rtsp: F.cameraJson(p).rtsp};
+        if (reveal) out.rtspPassword = reveal;
+        return send(res, out);
+      }
     }
     send(res, F.cameraJson(p));
   }

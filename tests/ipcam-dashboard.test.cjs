@@ -253,3 +253,34 @@ test('settings displays API validation errors and preserves the draft for correc
   assert.equal(t.element('#settingsSshPort').value, '3000');
   assert.equal(t.element('#saveSettings').disabled, false);
 });
+test('RTSP status renders stream URL and viewer count, and preserves edits while polling', async () => {
+  const t = setup();
+  t.state({rtsp: {enabled: true, running: true, port: 8554, cameraId: '0', path: 'live', username: 'homedroid', passwordSet: true, clients: 2, url: 'rtsp://phone:8554/live', error: null}});
+  await t.run('renderCamera()');
+  assert.match(t.element('#rtspStatus').textContent, /8554/);
+  assert.match(t.element('#rtspStatus').textContent, /2 active viewers/);
+  assert.match(t.element('#rtspUrlBox').innerHTML, /rtsp:\/\/phone:8554\/live/);
+  t.element('#rtspPort').value = '8555';
+  t.element('#rtspForm').oninput({target: {id: 'rtspPort'}});
+  await t.run('renderCamera()');
+  assert.equal(t.element('#rtspPort').value, '8555');
+});
+test('RTSP form submits settings and validates short passwords client-side', async () => {
+  const t = setup();
+  t.element('#rtspEnabled').checked = true;
+  t.element('#rtspCamera').value = '1';
+  t.element('#rtspPort').value = '8556';
+  t.element('#rtspPath').value = 'cam1';
+  t.element('#rtspUsername').value = 'nvr';
+  t.element('#rtspPassword').value = 'short';
+  await t.element('#rtspForm').onsubmit({preventDefault() {}});
+  assert.match(t.element('#rtspMessage').textContent, /8–128/);
+  assert.equal(t.requests.length, 0);
+  t.element('#rtspPassword').value = 'long-enough-secret';
+  await t.element('#rtspForm').onsubmit({preventDefault() {}});
+  const req = t.requests.find(x => x.path === '/api/camera/rtsp');
+  assert.equal(req.options.method, 'POST');
+  assert.deepEqual(JSON.parse(req.options.body), {enabled: true, cameraId: '1', port: 8556, path: 'cam1', username: 'nvr', password: 'long-enough-secret'});
+  assert.equal(t.element('#rtspPassword').value, '');
+  assert.match(t.element('#rtspMessage').textContent, /saved/);
+});
